@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Juez de wall balls</title>
+<meta name="claude:search" content="Prototipo que analiza wall balls de Hyrox con estimación de pose: detecta cadera, rodilla y tobillo en un vídeo lateral o en la cámara y decide si cada sentadilla llega por debajo del paralelo del fémur. Cuenta repeticiones válidas y no válidas, muestra el ángulo del fémur sobre la imagen y una gráfica de profundidad. Funciona como un juez electrónico de profundidad de sentadilla.">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Public+Sans:wght@400;600;800&family=IBM+Plex+Mono:wght@500&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f3f6f6,#0f1719);--sf:light-dark(#fff,#162226);--ink:light-dark(#17262a,#e4eeef);--mu:light-dark(#5b6d72,#93a7ab);--ln:light-dark(#d6e0e1,#2a3a3e);--ac:light-dark(#1d6873,#5fb7c2);--acs:light-dark(#e1eff0,#1c3337);--alt:light-dark(#b5651d,#e09a55);--ok:light-dark(#2f7d4a,#62c084);--ko:light-dark(#b03a2e,#ec7b6e);--mono:"IBM Plex Mono",ui-monospace,monospace}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Public Sans",system-ui,sans-serif;overflow-x:clip}
+h1,h2{margin:0;line-height:1.05;font-weight:800}h1{font-size:clamp(28px,5vw,40px)}h2{font-size:20px;line-height:1.2}
+p{margin:0}.mu{color:var(--mu)}.num{font-family:var(--mono);font-variant-numeric:tabular-nums}
+button,label.btn{font:600 16px "Public Sans",system-ui,sans-serif;min-height:44px;padding:0 18px;border-radius:10px;border:1px solid var(--ln);background:var(--sf);color:var(--ink);cursor:pointer;display:inline-flex;align-items:center;gap:8px}
+button.pri,label.pri{background:var(--ac);border-color:var(--ac);color:var(--sf)}
+button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:3px solid var(--ac);outline-offset:2px}
+.wrap{max-width:1240px;margin:0 auto;padding:20px 16px 48px;display:grid;gap:22px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<style>
+header{display:flex;flex-wrap:wrap;gap:10px 24px;align-items:end;justify-content:space-between}
+header p{max-width:60ch}
+.bar{display:flex;flex-wrap:wrap;gap:10px}
+#file{position:absolute;opacity:0;width:1px;height:1px}
+</style>
+<header>
+  <div style="display:grid;gap:6px">
+    <h1>Juez de wall balls</h1>
+    <p class="mu">Graba de lado y la app comprueba en cada repetición si la cadera baja por debajo de la rodilla (fémur bajo el paralelo).</p>
+  </div>
+  <div class="bar">
+    <label class="btn pri" for="file">Analizar vídeo</label>
+    <input id="file" type="file" accept="video/*">
+    <button id="cam">Cámara en directo</button>
+    <button id="stop" disabled>Parar</button>
+  </div>
+</header>
+
+<style>
+.main{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:18px;align-items:start}
+@media(max-width:820px){.main{grid-template-columns:minmax(0,1fr)}}
+.stage{position:relative;background:#0b1214;border-radius:14px;overflow:hidden;aspect-ratio:16/9;display:grid;place-items:center}
+.stage video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;opacity:0}
+.stage canvas{width:100%;height:100%;display:block}
+#msg{position:absolute;inset:auto 0 0 0;padding:12px 16px;color:#e4eeef;background:linear-gradient(transparent,#0b1214dd);font-size:15px}
+#flash{position:absolute;top:14px;left:14px;padding:6px 14px;border-radius:999px;font-weight:800;font-size:20px;color:#fff;opacity:0;transition:opacity .25s}
+.side{display:grid;gap:14px}
+.score{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.tile{background:var(--sf);border:1px solid var(--ln);border-radius:14px;padding:14px 16px;display:grid;gap:2px}
+.tile b{font:500 clamp(40px,7vw,60px)/1 var(--mono)}
+.tile.ok b{color:var(--ok)}.tile.ko b{color:var(--ko)}
+.live{background:var(--acs);border:1px solid var(--ac);border-radius:14px;padding:14px 16px;display:grid;grid-template-columns:1fr 1fr;gap:8px 12px}
+.live span{font-size:13px;color:var(--mu)}.live b{font:500 26px/1.1 var(--mono)}
+#state{grid-column:1/-1;font-weight:700;color:var(--ac)}
+.ctl{background:var(--sf);border:1px solid var(--ln);border-radius:14px;padding:14px 16px;display:grid;gap:12px}
+.ctl label{display:grid;gap:2px;font-size:14px}
+.ctl .row{display:flex;justify-content:space-between;gap:8px}
+input[type=range]{width:100%;accent-color:var(--ac);min-height:32px}
+select{font:16px "Public Sans",system-ui;min-height:44px;border-radius:10px;border:1px solid var(--ln);background:var(--bg);color:var(--ink);padding:0 10px}
+</style>
+<div class="main">
+  <div style="display:grid;gap:10px">
+    <div class="stage">
+      <video id="vid" playsinline muted></video>
+      <canvas id="cv" width="1280" height="720"></canvas>
+      <div id="flash"></div>
+      <p id="msg">Cargando el modelo de pose…</p>
+    </div>
+    <p class="mu" style="font-size:14px">Línea del fémur: <b style="color:var(--ok)">verde</b> por debajo del paralelo, <b style="color:var(--alt)">naranja</b> por encima. La línea discontinua es la horizontal que pasa por la rodilla.</p>
+  </div>
+  <div class="side">
+    <div class="score">
+      <div class="tile ok"><span>Válidas</span><b id="nOk">0</b></div>
+      <div class="tile ko"><span>No rep</span><b id="nKo">0</b></div>
+    </div>
+    <div class="live">
+      <p id="state">Esperando</p>
+      <div><span>Ángulo del fémur</span><br><b id="aF">–</b></div>
+      <div><span>Ángulo de rodilla</span><br><b id="aK">–</b></div>
+      <div><span>Lado detectado</span><br><b id="sd" style="font-size:18px">–</b></div>
+      <div><span>Máx. profundidad rep.</span><br><b id="aM">–</b></div>
+    </div>
+    <div class="ctl">
+      <h2>Ajustes del criterio</h2>
+      <label><span class="row"><span>Umbral de profundidad</span><span class="num" id="thV"></span></span>
+        <input id="th" type="range" min="-10" max="15" step="1" value="0">
+        <span class="mu">0° = cadera a la altura de la rodilla. Súbelo para exigir más.</span></label>
+      <label><span class="row"><span>Corrección de inclinación</span><span class="num" id="tiV"></span></span>
+        <input id="ti" type="range" min="-15" max="15" step="0.5" value="0">
+        <span class="mu">Si el móvil no estaba nivelado, gira la horizontal hasta que coincida con el suelo.</span></label>
+      <label><span class="row"><span>Rodilla extendida (arriba)</span><span class="num" id="upV"></span></span>
+        <input id="up" type="range" min="145" max="175" step="1" value="160"></label>
+      <label><span class="row"><span>Velocidad de análisis del vídeo</span></span>
+        <select id="rate"><option value="1">Normal</option><option value="0.5" selected>Mitad (más precisa)</option><option value="0.25">Un cuarto</option></select></label>
+      <label style="display:flex;gap:10px;align-items:center"><input id="snd" type="checkbox" checked style="width:20px;height:20px;accent-color:var(--ac)"> Pitido en cada repetición</label>
+    </div>
+  </div>
+</div>
+
+<style>
+.two{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:18px;align-items:start}
+@media(max-width:820px){.two{grid-template-columns:minmax(0,1fr)}}
+.card{background:var(--sf);border:1px solid var(--ln);border-radius:14px;padding:16px;display:grid;gap:10px}
+#chart{width:100%;height:200px;display:block}
+.reps{display:grid;gap:6px;max-height:320px;overflow:auto}
+.rep{display:grid;grid-template-columns:3em 1fr 5.5em;gap:10px;align-items:center;font-size:15px}
+.rep i{display:block;height:10px;border-radius:5px}
+.rep .num{text-align:end}
+</style>
+<div class="two">
+  <div class="card">
+    <h2>Profundidad durante la serie</h2>
+    <p class="mu" style="font-size:14px">Ángulo del fémur respecto a la horizontal. Por encima de la línea del umbral, la sentadilla es válida.</p>
+    <canvas id="chart"></canvas>
+  </div>
+  <div class="card">
+    <h2>Repeticiones</h2>
+    <div class="reps" id="reps"><p class="mu">Aún no hay repeticiones.</p></div>
+    <button id="reset">Poner a cero</button>
+  </div>
+</div>
+
+<style>
+.how{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:18px}
+.how div{border-top:3px solid var(--ac);padding-top:10px;display:grid;gap:4px}
+</style>
+<section class="how">
+  <div><h2>Cómo grabar</h2><p>Móvil en horizontal, de lado al atleta y perpendicular a él, a la altura de la cadera y a 3–4 m. Tiene que verse el cuerpo entero, de la cabeza a los pies.</p></div>
+  <div><h2>Qué mide</h2><p>El ángulo entre la horizontal y la línea que va de la cadera a la rodilla, en el lado más visible. Una repetición es válida si entre dos extensiones de rodilla ese ángulo supera el umbral durante al menos dos fotogramas.</p></div>
+  <div><h2>Límites del prototipo</h2><p>Mide centros articulares, no el pliegue de la cadera ni la parte superior de la rodilla que mira el juez. Ajusta el umbral comparándolo con vídeos que hayas juzgado tú. La cámara en directo necesita HTTPS y tu permiso la primera vez.</p></div>
+</section>
+
+</div>
+
+<script type="module">
+import {PoseLandmarker, FilesetResolver} from "./vision_bundle.mjs";
+{
+const $ = id => document.getElementById(id);
+const vid=$('vid'), cv=$('cv'), ctx=cv.getContext('2d'), msg=$('msg');
+const probe=document.body.appendChild(document.createElement('i'));probe.hidden=true;
+const css = n => {probe.style.color=`var(${n})`;return getComputedStyle(probe).color||'#888'};
+let pose=null, running=false, stream=null, actx=null, lastTs=-1;
+const S={reps:[],series:[],state:'TOP',depthFrames:0,maxA:-99,ok:false,eF:null,eK:null};
+
+const ch=$('chart'),cc=ch.getContext('2d');
+const P={th:0,ti:0,up:160};
+const bindR=(id,key,fmt)=>{const el=$(id),out=$(id+'V');const f=()=>{P[key]=+el.value;if(out)out.textContent=fmt(+el.value);drawChart()};el.addEventListener('input',f);f()};
+bindR('th','th',v=>(v>0?'+':'')+v+'°');bindR('ti','ti',v=>(v>0?'+':'')+v+'°');bindR('up','up',v=>v+'°');
+
+async function load(){
+  try{
+    const res=await fetch('./model/pose_landmarker_full.task');
+    const total=+res.headers.get('Content-Length')||0, rd=res.body.getReader(), parts=[];let got=0;
+    for(;;){const {done,value}=await rd.read();if(done)break;parts.push(value);got+=value.length;
+      msg.textContent=`Cargando el modelo de pose… ${(got/1e6).toFixed(1)}${total?' de '+(total/1e6).toFixed(1):''} MB`;}
+    const buf=new Uint8Array(got);let o=0;for(const p of parts){buf.set(p,o);o+=p.length}
+    msg.textContent='Preparando el motor…';
+    const fs=await FilesetResolver.forVisionTasks(new URL('./wasm',location.href).href);
+    const mk=d=>PoseLandmarker.createFromOptions(fs,{baseOptions:{modelAssetBuffer:buf,delegate:d},runningMode:'VIDEO',numPoses:1,minPoseDetectionConfidence:.5,minTrackingConfidence:.5});
+    try{pose=await mk('GPU')}catch(e){pose=await mk('CPU')}
+    msg.textContent='Listo. Elige un vídeo grabado de lado o la cámara en directo.';
+  }catch(e){msg.textContent='No se pudo cargar el modelo: '+e.message}
+}
+load();
+
+function beep(ok){
+  if(!$('snd').checked||!actx)return;
+  try{const o=actx.createOscillator(),g=actx.createGain();o.frequency.value=ok?880:220;o.type=ok?'sine':'square';
+  g.gain.setValueAtTime(.15,actx.currentTime);g.gain.exponentialRampToValueAtTime(.001,actx.currentTime+(ok?.18:.4));
+  o.connect(g).connect(actx.destination);o.start();o.stop(actx.currentTime+(ok?.2:.42))}catch(e){}
+}
+function initAudio(){try{actx=actx||new (window.AudioContext||window.webkitAudioContext)();actx.resume()}catch(e){}}
+
+function flash(ok,a){const f=$('flash');f.textContent=(ok?'✓ Válida ':'✗ No rep ')+fmtA(a);f.style.background=ok?css('--ok'):css('--ko');f.style.opacity=1;clearTimeout(flash.t);flash.t=setTimeout(()=>f.style.opacity=0,900)}
+const fmtA=a=>a==null||a<-90?'–':(a>0?'+':'')+a.toFixed(1)+'°';
+
+function resetAll(){Object.assign(S,{reps:[],series:[],state:'TOP',depthFrames:0,maxA:-99,ok:false,eF:null,eK:null});renderReps();drawChart();$('state').textContent='Esperando';['aF','aK','aM','sd'].forEach(i=>$(i).textContent='–')}
+$('reset').onclick=resetAll;
+
+function angKnee(h,k,a){const v1=[h.x-k.x,h.y-k.y],v2=[a.x-k.x,a.y-k.y];const c=(v1[0]*v2[0]+v1[1]*v2[1])/(Math.hypot(...v1)*Math.hypot(...v2));return Math.acos(Math.max(-1,Math.min(1,c)))*180/Math.PI}
+function angFemur(h,k){
+  const r=-P.ti*Math.PI/180, dx=h.x-k.x, dy=h.y-k.y;
+  const rx=dx*Math.cos(r)-dy*Math.sin(r), ry=dx*Math.sin(r)+dy*Math.cos(r);
+  return Math.atan2(ry,Math.abs(rx))*180/Math.PI; // >0: cadera por debajo de la rodilla
+}
+
+function step(t,lm,W,H){
+  const px=i=>({x:lm[i].x*W,y:lm[i].y*H,v:lm[i].visibility??1});
+  const L=[23,25,27].map(px),R=[24,26,28].map(px);
+  const vL=L.reduce((s,p)=>s+p.v,0)/3,vR=R.reduce((s,p)=>s+p.v,0)/3;
+  const [h,k,a]=vL>=vR?L:R, vis=Math.max(vL,vR);
+  $('sd').textContent=(vL>=vR?'Izquierdo':'Derecho')+(vis<.5?' (dudoso)':'');
+  if(vis<.5){$('state').textContent='No se ven bien cadera, rodilla y tobillo';return {h,k,a,bad:true}}
+  const f=angFemur(h,k), kn=angKnee(h,k,a);
+  S.eF=S.eF==null?f:S.eF*.5+f*.5; S.eK=S.eK==null?kn:S.eK*.5+kn*.5;
+  const F=S.eF,K=S.eK;
+  S.series.push({t,F});if(S.series.length>3000)S.series.shift();
+  $('aF').textContent=fmtA(F);$('aK').textContent=K.toFixed(0)+'°';
+  if(S.state==='TOP'){
+    $('state').textContent='Arriba';
+    if(K<P.up-20){S.state='DOWN';S.maxA=F;S.ok=false;S.depthFrames=0}
+  }else{
+    S.maxA=Math.max(S.maxA,F);
+    if(F>=P.th){S.depthFrames++;if(S.depthFrames>=2)S.ok=true}else S.depthFrames=0;
+    $('state').textContent=S.ok?'Profundidad alcanzada':'Bajando / subiendo';
+    $('aM').textContent=fmtA(S.maxA);
+    if(K>P.up){S.reps.push({n:S.reps.length+1,a:S.maxA,ok:S.ok,t});S.state='TOP';beep(S.ok);flash(S.ok,S.maxA);renderReps()}
+  }
+  return {h,k,a,F};
+}
+
+function draw(r,W,H){
+  ctx.drawImage(vid,0,0,W,H);
+  if(!r)return;
+  const {h,k,a}=r, s=W/1280, col=r.bad?'#93a7ab':(r.F>=P.th?'#62c084':'#e09a55');
+  const tr=P.ti*Math.PI/180, len=220*s;
+  ctx.setLineDash([10*s,8*s]);ctx.strokeStyle='#e4eeefcc';ctx.lineWidth=2*s;ctx.beginPath();
+  ctx.moveTo(k.x-len*Math.cos(tr),k.y-len*Math.sin(tr));ctx.lineTo(k.x+len*Math.cos(tr),k.y+len*Math.sin(tr));ctx.stroke();ctx.setLineDash([]);
+  ctx.lineCap='round';ctx.strokeStyle='#e4eeef99';ctx.lineWidth=6*s;ctx.beginPath();ctx.moveTo(k.x,k.y);ctx.lineTo(a.x,a.y);ctx.stroke();
+  ctx.strokeStyle=col;ctx.lineWidth=10*s;ctx.beginPath();ctx.moveTo(h.x,h.y);ctx.lineTo(k.x,k.y);ctx.stroke();
+  for(const p of [h,k,a]){ctx.fillStyle='#fff';ctx.beginPath();ctx.arc(p.x,p.y,8*s,0,7);ctx.fill()}
+  if(!r.bad){ctx.font=`600 ${34*s}px IBM Plex Mono, monospace`;ctx.fillStyle=col;ctx.fillText(fmtA(r.F),k.x+18*s,k.y-18*s)}
+}
+
+let loopId=0;
+function frame(){
+  if(!running)return;
+  if(vid.readyState>=2&&vid.videoWidth){
+    const W=vid.videoWidth,H=vid.videoHeight;
+    if(cv.width!==W||cv.height!==H){cv.width=W;cv.height=H;cv.parentElement.style.aspectRatio=W+'/'+H}
+    let ts=performance.now();if(ts<=lastTs)ts=lastTs+1;lastTs=ts;
+    let r=null;
+    try{const out=pose.detectForVideo(vid,ts);if(out.landmarks&&out.landmarks[0])r=step(vid.currentTime,out.landmarks[0],W,H);else $('state').textContent='No se detecta a nadie'}catch(e){msg.textContent='Error: '+e.message}
+    draw(r,W,H);
+    if(S.series.length%5===0)drawChart();
+  }
+  if(vid.requestVideoFrameCallback&&!stream)vid.requestVideoFrameCallback(frame);else loopId=requestAnimationFrame(frame);
+}
+
+function stop(){running=false;cancelAnimationFrame(loopId);vid.pause();if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}$('stop').disabled=true;drawChart()}
+$('stop').onclick=()=>{stop();msg.textContent='Parado. Resultado: '+sum()};
+const sum=()=>{const ok=S.reps.filter(r=>r.ok).length;return `${ok} válidas, ${S.reps.length-ok} no rep.`};
+
+$('file').addEventListener('change',async e=>{
+  const f=e.target.files[0];if(!f)return;
+  if(!pose){msg.textContent='El modelo aún se está cargando, espera un momento.';return}
+  initAudio();stop();resetAll();
+  vid.srcObject=null;vid.src=URL.createObjectURL(f);vid.playbackRate=+$('rate').value;
+  vid.onended=()=>{running=false;drawChart();msg.textContent='Vídeo analizado: '+sum()};
+  await vid.play().catch(()=>{});vid.playbackRate=+$('rate').value;
+  running=true;$('stop').disabled=false;msg.textContent='Analizando '+f.name+'…';frame();
+  e.target.value='';
+});
+$('cam').onclick=async()=>{
+  if(!pose){msg.textContent='El modelo aún se está cargando, espera un momento.';return}
+  initAudio();stop();resetAll();
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1280},height:{ideal:720}},audio:false});
+    vid.removeAttribute('src');vid.srcObject=stream;await vid.play();
+    running=true;$('stop').disabled=false;msg.textContent='Cámara en directo. Colócate de lado y empieza.';frame();
+  }catch(e){msg.textContent='La cámara no está disponible aquí ('+e.name+'). Dentro de Claude está bloqueada: graba un vídeo y pulsa “Analizar vídeo”, o abre la versión alojada.'}
+};
+
+function renderReps(){
+  const box=$('reps');
+  if(!S.reps.length){box.innerHTML='<p class="mu">Aún no hay repeticiones.</p>';return}
+  const lo=-30,hi=30;
+  box.innerHTML=S.reps.slice().reverse().map(r=>{
+    const w=Math.max(2,Math.min(100,(r.a-lo)/(hi-lo)*100));
+    return `<div class="rep"><span class="num">#${r.n}</span><i style="width:${w}%;background:${r.ok?'var(--ok)':'var(--ko)'}"></i><span class="num">${fmtA(r.a)}</span></div>`}).join('');
+  $('nOk').textContent=S.reps.filter(r=>r.ok).length;$('nKo').textContent=S.reps.filter(r=>!r.ok).length;
+}
+
+function drawChart(){
+  const w=ch.clientWidth,h=ch.clientHeight,dpr=devicePixelRatio||1;if(!w)return;
+  ch.width=w*dpr;ch.height=h*dpr;cc.setTransform(dpr,0,0,dpr,0,0);cc.clearRect(0,0,w,h);
+  const lo=-60,hi=30,y=v=>h-((Math.max(lo,Math.min(hi,v))-lo)/(hi-lo))*h, padL=36;
+  cc.font='12px IBM Plex Mono, monospace';cc.fillStyle=css('--mu');cc.strokeStyle=css('--ln');cc.lineWidth=1;
+  for(const g of [-60,-30,0,30]){cc.beginPath();cc.moveTo(padL,y(g));cc.lineTo(w,y(g));cc.stroke();cc.fillText(g+'°',0,Math.min(h-2,Math.max(12,y(g)+4)))}
+  cc.strokeStyle=css('--ok');cc.setLineDash([6,5]);cc.beginPath();cc.moveTo(padL,y(P.th));cc.lineTo(w,y(P.th));cc.stroke();cc.setLineDash([]);
+  const s=S.series;if(s.length<2)return;
+  const t0=s[0].t,t1=Math.max(s[s.length-1].t,t0+1),x=t=>padL+(t-t0)/(t1-t0)*(w-padL);
+  cc.strokeStyle=css('--ac');cc.lineWidth=2;cc.beginPath();s.forEach((p,i)=>i?cc.lineTo(x(p.t),y(p.F)):cc.moveTo(x(p.t),y(p.F)));cc.stroke();
+  for(const r of S.reps){cc.fillStyle=r.ok?css('--ok'):css('--ko');cc.beginPath();cc.arc(x(r.t),y(r.a),4,0,7);cc.fill()}
+}
+const ro=new ResizeObserver(drawChart);ro.observe(ch);
+}
+</script>
+</body>
+</html>
