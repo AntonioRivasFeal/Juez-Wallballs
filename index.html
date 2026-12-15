@@ -39,6 +39,7 @@ header p{max-width:60ch}
     <label class="btn pri" for="file">Analizar vídeo</label>
     <input id="file" type="file" accept="video/*">
     <button id="cam">Cámara en directo</button>
+    <button id="flip">Usar cámara frontal</button>
     <button id="stop" disabled>Parar</button>
   </div>
 </header>
@@ -146,7 +147,7 @@ const $ = id => document.getElementById(id);
 const vid=$('vid'), cv=$('cv'), ctx=cv.getContext('2d'), msg=$('msg');
 const probe=document.body.appendChild(document.createElement('i'));probe.hidden=true;
 const css = n => {probe.style.color=`var(${n})`;return getComputedStyle(probe).color||'#888'};
-let pose=null, running=false, stream=null, actx=null, lastTs=-1;
+let pose=null, running=false, stream=null, actx=null, lastTs=-1, facing='environment';
 const S={reps:[],series:[],state:'TOP',depthFrames:0,maxA:-99,ok:false,eF:null,eK:null};
 
 const ch=$('chart'),cc=ch.getContext('2d');
@@ -258,14 +259,23 @@ $('file').addEventListener('change',async e=>{
   running=true;$('stop').disabled=false;msg.textContent='Analizando '+f.name+'…';frame();
   e.target.value='';
 });
-$('cam').onclick=async()=>{
+async function startCam(keep){
   if(!pose){msg.textContent='El modelo aún se está cargando, espera un momento.';return}
-  initAudio();stop();resetAll();
+  initAudio();
+  if(keep){running=false;cancelAnimationFrame(loopId);if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}}
+  else{stop();resetAll()}
   try{
-    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1280},height:{ideal:720}},audio:false});
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:facing},width:{ideal:1280},height:{ideal:720}},audio:false});
     vid.removeAttribute('src');vid.srcObject=stream;await vid.play();
-    running=true;$('stop').disabled=false;msg.textContent='Cámara en directo. Colócate de lado y empieza.';frame();
-  }catch(e){msg.textContent='La cámara no está disponible aquí ('+e.name+'). Dentro de Claude está bloqueada: graba un vídeo y pulsa “Analizar vídeo”, o abre la versión alojada.'}
+    running=true;$('stop').disabled=false;
+    msg.textContent='Cámara '+(facing==='user'?'frontal':'trasera')+' en directo. Colócate de lado y empieza.';frame();
+  }catch(e){msg.textContent='La cámara no está disponible aquí ('+e.name+'). Comprueba que has dado permiso al navegador para usarla.'}
+}
+$('cam').onclick=()=>startCam(false);
+$('flip').onclick=()=>{
+  facing=facing==='user'?'environment':'user';
+  $('flip').textContent=facing==='user'?'Usar cámara trasera':'Usar cámara frontal';
+  if(stream)startCam(true);
 };
 
 function renderReps(){
