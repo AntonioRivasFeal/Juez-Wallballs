@@ -53,6 +53,11 @@ header p{max-width:60ch}
 #msg{position:absolute;inset:auto 0 0 0;padding:12px 16px;color:#e4eeef;background:linear-gradient(transparent,#0b1214dd);font-size:15px}
 #flash{position:absolute;top:14px;left:14px;padding:6px 14px;border-radius:999px;font-weight:800;font-size:20px;color:#fff;opacity:0;transition:opacity .25s}
 .side{display:grid;gap:14px}
+.ctrls{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.ctrls button{padding:0 14px}
+#seek{flex:1;min-width:140px;accent-color:var(--ac);min-height:32px}
+#tm{min-width:7.5em;text-align:end}
+.rev .rep,.rev #chart{cursor:pointer}
 .score{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 .tile{background:var(--sf);border:1px solid var(--ln);border-radius:14px;padding:14px 16px;display:grid;gap:2px}
 .tile b{font:500 clamp(40px,7vw,60px)/1 var(--mono)}
@@ -74,6 +79,14 @@ select{font:16px "Public Sans",system-ui;min-height:44px;border-radius:10px;bord
       <div id="flash"></div>
       <p id="msg">Cargando el modelo de pose…</p>
     </div>
+    <div class="ctrls" id="ctrls" hidden>
+      <button id="pp">Pausa</button>
+      <button id="fb" aria-label="Fotograma anterior" title="Fotograma anterior">◀︎</button>
+      <input id="seek" type="range" min="0" max="0" step="0.01" value="0" aria-label="Posición en el vídeo">
+      <button id="ff" aria-label="Fotograma siguiente" title="Fotograma siguiente">▶︎</button>
+      <span class="num" id="tm">0,0 s</span>
+    </div>
+    <p class="mu" style="font-size:14px" id="ctrlHelp" hidden>Al terminar el análisis puedes recorrer el vídeo, avanzar fotograma a fotograma o pulsar una repetición (en la lista o en la gráfica) para ir a su punto más bajo.</p>
     <p class="mu" style="font-size:14px">Línea del fémur: <b style="color:var(--ok)">verde</b> por debajo del paralelo, <b style="color:var(--alt)">naranja</b> por encima. La línea discontinua es la horizontal que pasa por la rodilla.</p>
     <div class="card">
       <h2>Profundidad durante la serie</h2>
@@ -143,6 +156,7 @@ const $ = id => document.getElementById(id);
 const vid=$('vid'), cv=$('cv'), ctx=cv.getContext('2d'), msg=$('msg');
 const probe=document.body.appendChild(document.createElement('i'));probe.hidden=true;
 const css = n => {probe.style.color=`var(${n})`;return getComputedStyle(probe).color||'#888'};
+let mode='idle';
 let pose=null, running=false, stream=null, actx=null, lastTs=-1, facing='environment';
 const S={reps:[],series:[],state:'TOP',depthFrames:0,maxA:-99,ok:false,eF:null,eK:null};
 
@@ -249,24 +263,87 @@ function frame(){
 }
 
 function stop(){running=false;cancelAnimationFrame(loopId);vid.pause();if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}$('stop').disabled=true;drawChart()}
-$('stop').onclick=()=>{stop();msg.textContent='Parado. Resultado: '+sum()};
+$('stop').onclick=()=>{
+  if(mode==='analyzing'){finishAnalysis('Análisis detenido. Resultado: ');return}
+  stop();setMode('idle');msg.textContent='Parado. Resultado: '+sum()};
+function finishAnalysis(pre){
+  running=false;vid.pause();
+  if(S.state==='DOWN')closeRep(vid.currentTime,true);
+  setMode('review');$('stop').disabled=true;drawChart();
+  msg.textContent=pre+sum()+' Ya puedes revisar el vídeo con los controles.';
+}
+function setMode(m){
+  mode=m;
+  $('ctrls').hidden=!(m==='analyzing'||m==='review');
+  $('ctrlHelp').hidden=$('ctrls').hidden;
+  for(const id of ['seek','fb','ff'])$(id).disabled=m!=='review';
+  document.body.classList.toggle('rev',m==='review');
+  ppLabel();
+}
+function ppLabel(){$('pp').textContent=vid.paused||vid.ended?(mode==='analyzing'?'Continuar':'Reproducir'):'Pausa'}
+const fmtT=t=>(t||0).toFixed(1).replace('.',',');
+function updTime(){
+  if($('ctrls').hidden)return;
+  const d=isFinite(vid.duration)?vid.duration:0;
+  $('seek').max=d.toFixed(2);if(document.activeElement!==$('seek'))$('seek').value=vid.currentTime.toFixed(2);
+  $('tm').textContent=fmtT(vid.currentTime)+' / '+fmtT(d)+' s';
+}
+vid.addEventListener('timeupdate',()=>{updTime();if(mode==='review')drawChart()});
+vid.addEventListener('loadedmetadata',updTime);
+vid.addEventListener('play',ppLabel);vid.addEventListener('pause',ppLabel);
+vid.addEventListener('seeked',()=>{if(mode==='review'){preview();updTime();drawChart()}});
+$('pp').onclick=()=>{
+  if(mode==='analyzing'){vid.paused?vid.play():vid.pause();return}
+  if(mode!=='review')return;
+  if(vid.paused||vid.ended){vid.playbackRate=1;vid.play().then(()=>reviewLoop()).catch(()=>{})}else vid.pause();
+};
+$('seek').oninput=()=>{if(mode==='review'){vid.pause();vid.currentTime=+$('seek').value}};
+const FR=1/30;
+$('fb').onclick=()=>{vid.pause();vid.currentTime=Math.max(0,vid.currentTime-FR)};
+$('ff').onclick=()=>{vid.pause();vid.currentTime=Math.min(vid.duration||0,vid.currentTime+FR)};
+function goTo(t){if(mode!=='review'){msg.textContent='Podrás ir a cada repetición cuando termine el análisis.';return}vid.pause();vid.currentTime=t}
+/* Revisión: dibuja el fotograma actual con su pose, sin tocar el recuento */
+function preview(){
+  if(!pose||vid.readyState<2||!vid.videoWidth)return;
+  const W=vid.videoWidth,H=vid.videoHeight;
+  let ts=performance.now();if(ts<=lastTs)ts=lastTs+1;lastTs=ts;
+  let r=null;
+  try{
+    const out=pose.detectForVideo(vid,ts),lm=out.landmarks&&out.landmarks[0];
+    if(lm){
+      const px=i=>({x:lm[i].x*W,y:lm[i].y*H,v:lm[i].visibility??1});
+      const L=[23,25,27].map(px),R=[24,26,28].map(px);
+      const vL=L.reduce((s,p)=>s+p.v,0)/3,vR=R.reduce((s,p)=>s+p.v,0)/3;
+      const [h,k,a]=vL>=vR?L:R;
+      r={h,k,a,F:angFemur(h,k),bad:Math.max(vL,vR)<.5};
+      $('aF').textContent=fmtA(r.F);$('aK').textContent=angKnee(h,k,a).toFixed(0)+'°';
+    }
+  }catch(e){}
+  draw(r,W,H);
+  $('state').textContent='Revisión · '+fmtT(vid.currentTime)+' s';
+}
+function reviewLoop(){
+  if(mode!=='review'||vid.paused)return;
+  preview();
+  if(vid.requestVideoFrameCallback)vid.requestVideoFrameCallback(reviewLoop);else requestAnimationFrame(reviewLoop);
+}
 const sum=()=>{const ok=S.reps.filter(r=>r.ok).length;return `${ok} válidas, ${S.reps.length-ok} no rep.`};
 
 $('file').addEventListener('change',async e=>{
   const f=e.target.files[0];if(!f)return;
   if(!pose){msg.textContent='El modelo aún se está cargando, espera un momento.';return}
-  initAudio();stop();resetAll();
+  initAudio();stop();setMode('idle');resetAll();
   vid.srcObject=null;vid.src=URL.createObjectURL(f);vid.playbackRate=+$('rate').value;
-  vid.onended=()=>{running=false;if(S.state==='DOWN')closeRep(vid.currentTime,true);drawChart();msg.textContent='Vídeo analizado: '+sum()};
+  vid.onended=()=>{if(mode==='analyzing')finishAnalysis('Vídeo analizado: ');else ppLabel()};
   await vid.play().catch(()=>{});vid.playbackRate=+$('rate').value;
-  running=true;$('stop').disabled=false;msg.textContent='Analizando '+f.name+'…';frame();
+  running=true;setMode('analyzing');$('stop').disabled=false;msg.textContent='Analizando '+f.name+'…';frame();
   e.target.value='';
 });
 async function startCam(keep){
   if(!pose){msg.textContent='El modelo aún se está cargando, espera un momento.';return}
   initAudio();
   if(keep){running=false;cancelAnimationFrame(loopId);if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}}
-  else{stop();resetAll()}
+  else{stop();setMode('idle');resetAll()}
   try{
     stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:facing},width:{ideal:1280},height:{ideal:720}},audio:false});
     vid.removeAttribute('src');vid.srcObject=stream;await vid.play();
@@ -288,10 +365,17 @@ function renderReps(){
   const lo=-30,hi=30;
   box.innerHTML=S.reps.slice().reverse().map(r=>{
     const w=Math.max(2,Math.min(100,(r.a-lo)/(hi-lo)*100));
-    return `<div class="rep"${r.inc?' title="El vídeo terminó antes de que se completara la extensión"':''}><span class="num">#${r.n}${r.inc?'*':''}</span><i style="width:${w}%;background:${r.ok?'var(--ok)':'var(--ko)'}"></i><span class="num">${fmtA(r.a)}</span></div>`}).join('')+
+    return `<div class="rep" data-t="${r.t}"${r.inc?' title="El vídeo terminó antes de que se completara la extensión"':''}><span class="num">#${r.n}${r.inc?'*':''}</span><i style="width:${w}%;background:${r.ok?'var(--ok)':'var(--ko)'}"></i><span class="num">${fmtA(r.a)}</span></div>`}).join('')+
     (S.reps.some(r=>r.inc)?'<p class="mu" style="font-size:14px">* Incompleta: el vídeo terminó antes de la extensión.</p>':'');
 }
 
+$('reps').addEventListener('click',e=>{const d=e.target.closest('[data-t]');if(d)goTo(+d.dataset.t)});
+let CH=null;
+ch.addEventListener('click',e=>{
+  if(!CH)return;const b=ch.getBoundingClientRect(),px=e.clientX-b.left;
+  const near=S.reps.map(r=>({r,d:Math.abs(CH.x(r.t)-px)})).sort((a,b)=>a.d-b.d)[0];
+  goTo(near&&near.d<10?near.r.t:CH.t0+(px-CH.padL)/(CH.w-CH.padL)*(CH.t1-CH.t0));
+});
 function drawChart(){
   const w=ch.clientWidth,h=ch.clientHeight,dpr=devicePixelRatio||1;if(!w)return;
   ch.width=w*dpr;ch.height=h*dpr;cc.setTransform(dpr,0,0,dpr,0,0);cc.clearRect(0,0,w,h);
@@ -303,6 +387,8 @@ function drawChart(){
   const t0=s[0].t,t1=Math.max(s[s.length-1].t,t0+1),x=t=>padL+(t-t0)/(t1-t0)*(w-padL);
   cc.strokeStyle=css('--ac');cc.lineWidth=2;cc.beginPath();s.forEach((p,i)=>i?cc.lineTo(x(p.t),y(p.F)):cc.moveTo(x(p.t),y(p.F)));cc.stroke();
   for(const r of S.reps){cc.fillStyle=r.ok?css('--ok'):css('--ko');cc.beginPath();cc.arc(x(r.t),y(r.a),4,0,7);cc.fill()}
+  CH={t0,t1,padL,w,x};
+  if(mode==='review'){const px=x(Math.max(t0,Math.min(t1,vid.currentTime)));cc.strokeStyle=css('--alt');cc.lineWidth=2;cc.beginPath();cc.moveTo(px,0);cc.lineTo(px,h);cc.stroke()}
 }
 const ro=new ResizeObserver(drawChart);ro.observe(ch);
 }
