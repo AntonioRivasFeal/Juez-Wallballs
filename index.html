@@ -202,21 +202,28 @@ function step(t,lm,W,H){
   const f=angFemur(h,k), kn=angKnee(h,k,a);
   S.eF=S.eF==null?f:S.eF*.5+f*.5; S.eK=S.eK==null?kn:S.eK*.5+kn*.5;
   const F=S.eF,K=S.eK;
-  S.series.push({t,F});if(S.series.length>3000)S.series.shift();
+  S.series.push({t,F});if(S.series.length>30000)S.series.shift();
   $('aF').textContent=fmtA(F);$('aK').textContent=K.toFixed(0)+'°';
   if(S.state==='TOP'){
     $('state').textContent='Arriba';
-    if(K<P.up-20){S.state='DOWN';S.maxA=F;S.ok=false;S.depthFrames=0}
+    if(K<P.up-20){S.state='DOWN';S.maxA=F;S.tBot=t;S.t0=t;S.ok=false;S.depthFrames=0}
   }else{
-    S.maxA=Math.max(S.maxA,F);
+    if(F>S.maxA){S.maxA=F;S.tBot=t}
     if(F>=P.th){S.depthFrames++;if(S.depthFrames>=2)S.ok=true}else S.depthFrames=0;
     $('state').textContent=S.ok?'Profundidad alcanzada':'Bajando / subiendo';
     $('aM').textContent=fmtA(S.maxA);
-    if(K>P.up){S.reps.push({n:S.reps.length+1,a:S.maxA,ok:S.ok,t});S.state='TOP';beep(S.ok);flash(S.ok,S.maxA);renderReps()}
+    if(K>P.up){closeRep(t,false)}
   }
   return {h,k,a,F};
 }
 
+const MIN_INTENTO=-45; // el fémur debe bajar al menos hasta aquí para que la flexión cuente como intento de sentadilla
+function closeRep(t,incompleta){
+  S.state='TOP';
+  if(S.maxA<MIN_INTENTO)return; // flexión sin intento de sentadilla: no es una repetición
+  S.reps.push({n:S.reps.length+1,a:S.maxA,ok:S.ok,t:S.tBot,t0:S.t0,t1:t,inc:incompleta});
+  beep(S.ok);flash(S.ok,S.maxA);renderReps();
+}
 function draw(r,W,H){
   ctx.drawImage(vid,0,0,W,H);
   if(!r)return;
@@ -254,7 +261,7 @@ $('file').addEventListener('change',async e=>{
   if(!pose){msg.textContent='El modelo aún se está cargando, espera un momento.';return}
   initAudio();stop();resetAll();
   vid.srcObject=null;vid.src=URL.createObjectURL(f);vid.playbackRate=+$('rate').value;
-  vid.onended=()=>{running=false;drawChart();msg.textContent='Vídeo analizado: '+sum()};
+  vid.onended=()=>{running=false;if(S.state==='DOWN')closeRep(vid.currentTime,true);drawChart();msg.textContent='Vídeo analizado: '+sum()};
   await vid.play().catch(()=>{});vid.playbackRate=+$('rate').value;
   running=true;$('stop').disabled=false;msg.textContent='Analizando '+f.name+'…';frame();
   e.target.value='';
@@ -280,20 +287,21 @@ $('flip').onclick=()=>{
 
 function renderReps(){
   const box=$('reps');
+  $('nOk').textContent=S.reps.filter(r=>r.ok).length;$('nKo').textContent=S.reps.filter(r=>!r.ok).length;
   if(!S.reps.length){box.innerHTML='<p class="mu">Aún no hay repeticiones.</p>';return}
   const lo=-30,hi=30;
   box.innerHTML=S.reps.slice().reverse().map(r=>{
     const w=Math.max(2,Math.min(100,(r.a-lo)/(hi-lo)*100));
-    return `<div class="rep"><span class="num">#${r.n}</span><i style="width:${w}%;background:${r.ok?'var(--ok)':'var(--ko)'}"></i><span class="num">${fmtA(r.a)}</span></div>`}).join('');
-  $('nOk').textContent=S.reps.filter(r=>r.ok).length;$('nKo').textContent=S.reps.filter(r=>!r.ok).length;
+    return `<div class="rep"${r.inc?' title="El vídeo terminó antes de que se completara la extensión"':''}><span class="num">#${r.n}${r.inc?'*':''}</span><i style="width:${w}%;background:${r.ok?'var(--ok)':'var(--ko)'}"></i><span class="num">${fmtA(r.a)}</span></div>`}).join('')+
+    (S.reps.some(r=>r.inc)?'<p class="mu" style="font-size:14px">* Incompleta: el vídeo terminó antes de la extensión.</p>':'');
 }
 
 function drawChart(){
   const w=ch.clientWidth,h=ch.clientHeight,dpr=devicePixelRatio||1;if(!w)return;
   ch.width=w*dpr;ch.height=h*dpr;cc.setTransform(dpr,0,0,dpr,0,0);cc.clearRect(0,0,w,h);
-  const lo=-60,hi=30,y=v=>h-((Math.max(lo,Math.min(hi,v))-lo)/(hi-lo))*h, padL=36;
+  const lo=-90,hi=30,y=v=>h-((Math.max(lo,Math.min(hi,v))-lo)/(hi-lo))*h, padL=36;
   cc.font='12px IBM Plex Mono, monospace';cc.fillStyle=css('--mu');cc.strokeStyle=css('--ln');cc.lineWidth=1;
-  for(const g of [-60,-30,0,30]){cc.beginPath();cc.moveTo(padL,y(g));cc.lineTo(w,y(g));cc.stroke();cc.fillText(g+'°',0,Math.min(h-2,Math.max(12,y(g)+4)))}
+  for(const g of [-90,-60,-30,0,30]){cc.beginPath();cc.moveTo(padL,y(g));cc.lineTo(w,y(g));cc.stroke();cc.fillText(g+'°',0,Math.min(h-2,Math.max(12,y(g)+4)))}
   cc.strokeStyle=css('--ok');cc.setLineDash([6,5]);cc.beginPath();cc.moveTo(padL,y(P.th));cc.lineTo(w,y(P.th));cc.stroke();cc.setLineDash([]);
   const s=S.series;if(s.length<2)return;
   const t0=s[0].t,t1=Math.max(s[s.length-1].t,t0+1),x=t=>padL+(t-t0)/(t1-t0)*(w-padL);
