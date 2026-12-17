@@ -93,6 +93,21 @@ select{font:16px "Public Sans",system-ui;min-height:44px;border-radius:10px;bord
       <p class="mu" style="font-size:14px">Ángulo del fémur respecto a la horizontal. Por encima de la línea del umbral, la sentadilla es válida.</p>
       <canvas id="chart"></canvas>
     </div>
+    <div class="card" id="evCard" hidden>
+      <div class="evhead"><h2 id="evTitle">Evidencia</h2><button id="evClose" aria-label="Cerrar la evidencia">Cerrar</button></div>
+      <div class="seg" role="group" aria-label="Imagen">
+        <button id="evAnn" aria-pressed="true">Anotada</button><button id="evOrig" aria-pressed="false">Original</button>
+      </div>
+      <img id="evImg" alt="Fotograma del punto más bajo de la repetición">
+      <p id="evInfo"></p>
+      <div><span class="mu" style="font-size:14px">Huella SHA-256 de la imagen original</span><br><code id="evHash"></code></div>
+      <div class="bar">
+        <button id="evCheck">Comprobar huella</button>
+        <button id="evCopy">Copiar huella</button>
+        <button id="evGo">Ir a este instante del vídeo</button>
+      </div>
+      <p class="mu" id="evMsg" aria-live="polite" style="font-size:14px"></p>
+    </div>
   </div>
   <div class="side">
     <div class="score">
@@ -132,7 +147,14 @@ select{font:16px "Public Sans",system-ui;min-height:44px;border-radius:10px;bord
 .card{background:var(--sf);border:1px solid var(--ln);border-radius:14px;padding:16px;display:grid;gap:10px}
 #chart{width:100%;height:200px;display:block}
 .reps{display:grid;gap:6px;max-height:320px;overflow:auto}
-.rep{display:grid;grid-template-columns:3em 1fr 5.5em;gap:10px;align-items:center;font-size:15px}
+.rep{display:grid;grid-template-columns:3em 1fr 5.5em 3.8em;gap:10px;align-items:center;font-size:15px}
+.evb{min-height:36px;padding:0 10px;font-size:14px}
+.evhead{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.seg{display:flex;border:1px solid var(--ln);border-radius:10px;overflow:hidden;width:max-content}
+.seg button{border:0;border-radius:0;min-height:40px}
+.seg button[aria-pressed=true]{background:var(--ac);color:var(--sf)}
+#evImg{width:100%;border-radius:10px;display:block;background:#0b1214}
+#evHash{font:13px var(--mono);overflow-wrap:anywhere}
 .rep i{display:block;height:10px;border-radius:5px}
 .rep .num{text-align:end}
 </style>
@@ -192,7 +214,7 @@ function initAudio(){try{actx=actx||new (window.AudioContext||window.webkitAudio
 function flash(ok,a){const f=$('flash');f.textContent=(ok?'✓ Válida ':'✗ No rep ')+fmtA(a);f.style.background=ok?css('--ok'):css('--ko');f.style.opacity=1;clearTimeout(flash.t);flash.t=setTimeout(()=>f.style.opacity=0,900)}
 const fmtA=a=>a==null||a<-90?'–':(a>0?'+':'')+a.toFixed(1)+'°';
 
-function resetAll(){Object.assign(S,{reps:[],series:[],state:'TOP',depthFrames:0,maxA:-99,ok:false,eF:null,eK:null});renderReps();drawChart();$('state').textContent='Esperando';['aF','aK','aM','sd'].forEach(i=>$(i).textContent='–')}
+function resetAll(){for(const r of S.reps)if(r.ev){URL.revokeObjectURL(r.ev.orig);URL.revokeObjectURL(r.ev.ann)}$('evCard').hidden=true;Object.assign(S,{reps:[],series:[],state:'TOP',depthFrames:0,maxA:-99,ok:false,eF:null,eK:null});renderReps();drawChart();$('state').textContent='Esperando';['aF','aK','aM','sd'].forEach(i=>$(i).textContent='–')}
 $('reset').onclick=resetAll;
 
 function angKnee(h,k,a){const v1=[h.x-k.x,h.y-k.y],v2=[a.x-k.x,a.y-k.y];const c=(v1[0]*v2[0]+v1[1]*v2[1])/(Math.hypot(...v1)*Math.hypot(...v2));return Math.acos(Math.max(-1,Math.min(1,c)))*180/Math.PI}
@@ -216,9 +238,9 @@ function step(t,lm,W,H){
   $('aF').textContent=fmtA(F);$('aK').textContent=K.toFixed(0)+'°';
   if(S.state==='TOP'){
     $('state').textContent='Arriba';
-    if(K<P.up-20){S.state='DOWN';S.maxA=F;S.tBot=t;S.t0=t;S.ok=false;S.depthFrames=0}
+    if(K<P.up-20){S.state='DOWN';S.maxA=F;S.tBot=t;S.t0=t;S.ok=false;S.depthFrames=0;capBot(h,k,a,F)}
   }else{
-    if(F>S.maxA){S.maxA=F;S.tBot=t}
+    if(F>S.maxA){S.maxA=F;S.tBot=t;capBot(h,k,a,F)}
     if(F>=P.th){S.depthFrames++;if(S.depthFrames>=2)S.ok=true}else S.depthFrames=0;
     $('state').textContent=S.ok?'Profundidad alcanzada':'Bajando / subiendo';
     $('aM').textContent=fmtA(S.maxA);
@@ -231,12 +253,37 @@ const MIN_INTENTO=-45; // el fémur debe bajar al menos hasta aquí para que la 
 function closeRep(t,incompleta){
   S.state='TOP';
   if(S.maxA<MIN_INTENTO)return; // flexión sin intento de sentadilla: no es una repetición
-  S.reps.push({n:S.reps.length+1,a:S.maxA,ok:S.ok,t:S.tBot,t0:S.t0,t1:t,inc:incompleta});
+  const rp={n:S.reps.length+1,a:S.maxA,ok:S.ok,t:S.tBot,t0:S.t0,t1:t,inc:incompleta};
+  S.reps.push(rp);
   beep(S.ok);flash(S.ok,S.maxA);renderReps();
+  if(!rp.ok)makeEvidence(rp);
+}
+/* Evidencias: fotograma del punto más bajo de cada «no rep», solo en memoria */
+const botCv=document.createElement('canvas'),botCtx=botCv.getContext('2d');
+function capBot(h,k,a,F){
+  const W=vid.videoWidth,H=vid.videoHeight;if(!W)return;
+  if(botCv.width!==W||botCv.height!==H){botCv.width=W;botCv.height=H}
+  botCtx.drawImage(vid,0,0,W,H);S.bot={h,k,a,F,th:P.th};
+}
+const toBlob=c=>new Promise(r=>c.toBlob(r,'image/jpeg',.88));
+const hex=b=>[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');
+async function sha256(blob){return hex(await crypto.subtle.digest('SHA-256',await blob.arrayBuffer()))}
+async function makeEvidence(rp){
+  const b=S.bot;if(!b||!botCv.width)return;
+  const ac=document.createElement('canvas');ac.width=botCv.width;ac.height=botCv.height;
+  const x=ac.getContext('2d');x.drawImage(botCv,0,0);overlay(x,{...b,bad:false},ac.width);
+  const pOrig=toBlob(botCv),pAnn=toBlob(ac);
+  try{
+    const [ob,ab]=await Promise.all([pOrig,pAnn]);
+    rp.ev={blob:ob,orig:URL.createObjectURL(ob),ann:URL.createObjectURL(ab),hash:await sha256(ob),F:b.F,th:b.th};
+    renderReps();
+  }catch(e){}
 }
 function draw(r,W,H){
   ctx.drawImage(vid,0,0,W,H);
-  if(!r)return;
+  if(r)overlay(ctx,r,W);
+}
+function overlay(ctx,r,W){
   const {h,k,a}=r, s=W/1280, col=r.bad?'#93a7ab':(r.F>=P.th?'#62c084':'#e09a55');
   const tr=P.ti*Math.PI/180, len=220*s;
   ctx.setLineDash([10*s,8*s]);ctx.strokeStyle='#e4eeefcc';ctx.lineWidth=2*s;ctx.beginPath();
@@ -365,11 +412,31 @@ function renderReps(){
   const lo=-30,hi=30;
   box.innerHTML=S.reps.slice().reverse().map(r=>{
     const w=Math.max(2,Math.min(100,(r.a-lo)/(hi-lo)*100));
-    return `<div class="rep" data-t="${r.t}"${r.inc?' title="El vídeo terminó antes de que se completara la extensión"':''}><span class="num">#${r.n}${r.inc?'*':''}</span><i style="width:${w}%;background:${r.ok?'var(--ok)':'var(--ko)'}"></i><span class="num">${fmtA(r.a)}</span></div>`}).join('')+
+    return `<div class="rep" data-t="${r.t}"${r.inc?' title="El vídeo terminó antes de que se completara la extensión"':''}><span class="num">#${r.n}${r.inc?'*':''}</span><i style="width:${w}%;background:${r.ok?'var(--ok)':'var(--ko)'}"></i><span class="num">${fmtA(r.a)}</span>${r.ev?`<button class="evb" data-ev="${r.n}">Ver</button>`:'<span></span>'}</div>`}).join('')+
     (S.reps.some(r=>r.inc)?'<p class="mu" style="font-size:14px">* Incompleta: el vídeo terminó antes de la extensión.</p>':'');
 }
 
-$('reps').addEventListener('click',e=>{const d=e.target.closest('[data-t]');if(d)goTo(+d.dataset.t)});
+$('reps').addEventListener('click',e=>{
+  const b=e.target.closest('[data-ev]');if(b){showEv(+b.dataset.ev);return}
+  const d=e.target.closest('[data-t]');if(d)goTo(+d.dataset.t)});
+let evRep=null,evMode='ann';
+function showEv(n){
+  evRep=S.reps.find(r=>r.n===n);if(!evRep||!evRep.ev)return;
+  const v=evRep.ev;
+  $('evTitle').textContent='Evidencia de la repetición #'+n;
+  $('evInfo').textContent=`Punto más bajo en el segundo ${fmtT(evRep.t)} del vídeo. Ángulo del fémur ${fmtA(v.F)}, umbral ${(v.th>0?'+':'')+v.th}°: no llegó por ${Math.abs(v.th-v.F).toFixed(1).replace('.',',')}°.`;
+  $('evHash').textContent=v.hash;$('evMsg').textContent='';
+  setEvMode('ann');$('evCard').hidden=false;$('evCard').scrollIntoView({block:'nearest',behavior:'smooth'});
+}
+function setEvMode(m){evMode=m;$('evImg').src=evRep.ev[m==='ann'?'ann':'orig'];$('evAnn').setAttribute('aria-pressed',m==='ann');$('evOrig').setAttribute('aria-pressed',m==='orig')}
+$('evAnn').onclick=()=>setEvMode('ann');$('evOrig').onclick=()=>setEvMode('orig');
+$('evClose').onclick=()=>{$('evCard').hidden=true};
+$('evGo').onclick=()=>{if(evRep)goTo(evRep.t)};
+$('evCopy').onclick=()=>{try{navigator.clipboard.writeText(evRep.ev.hash).then(()=>$('evMsg').textContent='Huella copiada.',()=>$('evMsg').textContent='No se pudo copiar: selecciona la huella y cópiala a mano.')}catch(e){$('evMsg').textContent='No se pudo copiar: selecciona la huella y cópiala a mano.'}};
+$('evCheck').onclick=async()=>{
+  const h=await sha256(evRep.ev.blob);
+  $('evMsg').textContent=h===evRep.ev.hash?'✓ La imagen original coincide con su huella: no se ha modificado.':'✗ La imagen original no coincide con su huella.';
+};
 let CH=null;
 ch.addEventListener('click',e=>{
   if(!CH)return;const b=ch.getBoundingClientRect(),px=e.clientX-b.left;
