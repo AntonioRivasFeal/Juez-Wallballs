@@ -40,6 +40,7 @@ header p{max-width:60ch}
     <input id="file" type="file" accept="video/*">
     <button id="cam">Cámara en directo</button>
     <button id="flip">Usar cámara frontal</button>
+    <select id="camSel" aria-label="Cámara" hidden></select>
     <button id="stop" disabled>Parar</button>
   </div>
 </header>
@@ -181,7 +182,7 @@ const vid=$('vid'), cv=$('cv'), ctx=cv.getContext('2d'), msg=$('msg');
 const probe=document.body.appendChild(document.createElement('i'));probe.hidden=true;
 const css = n => {probe.style.color=`var(${n})`;return getComputedStyle(probe).color||'#888'};
 let mode='idle';
-let pose=null, running=false, stream=null, actx=null, lastTs=-1, facing='environment';
+let pose=null, running=false, stream=null, actx=null, lastTs=-1, facing='environment', camId='';
 const S={reps:[],series:[],state:'TOP',depthFrames:0,maxA:-99,ok:false,eF:null,eK:null};
 
 const ch=$('chart'),cc=ch.getContext('2d');
@@ -394,14 +395,31 @@ async function startCam(keep){
   if(keep){running=false;cancelAnimationFrame(loopId);if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}}
   else{stop();setMode('idle');resetAll()}
   try{
-    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:facing},width:{ideal:1280},height:{ideal:720}},audio:false});
+    const size={width:{ideal:1280},height:{ideal:720}};
+    stream=await navigator.mediaDevices.getUserMedia({video:camId?{deviceId:{exact:camId},...size}:{facingMode:{ideal:facing},...size},audio:false});
     vid.removeAttribute('src');vid.srcObject=stream;await vid.play();
     running=true;$('stop').disabled=false;
-    msg.textContent='Cámara '+(facing==='user'?'frontal':'trasera')+' en directo. Colócate de lado y empieza.';frame();
+    await fillCams();
+    const lab=$('camSel').hidden?('Cámara '+(facing==='user'?'frontal':'trasera')):($('camSel').selectedOptions[0]||{}).textContent;
+    msg.textContent=lab+' en directo. Colócate de lado y empieza.';frame();
   }catch(e){msg.textContent='La cámara no está disponible aquí ('+e.name+'). Comprueba que has dado permiso al navegador para usarla.'}
 }
 $('cam').onclick=()=>startCam(false);
+/* Selector de cámara: lista las cámaras del dispositivo (también un iPhone con Continuity Camera en el Mac) */
+async function fillCams(){
+  try{
+    const devs=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='videoinput');
+    const sel=$('camSel'),cur=stream&&stream.getVideoTracks()[0]&&stream.getVideoTracks()[0].getSettings().deviceId;
+    sel.innerHTML='';
+    devs.forEach((d,i)=>{const o=document.createElement('option');o.value=d.deviceId;o.textContent=d.label||('Cámara '+(i+1));sel.appendChild(o)});
+    if(cur)sel.value=cur;
+    sel.hidden=devs.length<2;
+  }catch(e){}
+}
+$('camSel').onchange=()=>{camId=$('camSel').value;if(stream)startCam(true)};
+try{navigator.mediaDevices.addEventListener('devicechange',()=>{if(stream)fillCams()})}catch(e){}
 $('flip').onclick=()=>{
+  camId='';
   facing=facing==='user'?'environment':'user';
   $('flip').textContent=facing==='user'?'Usar cámara trasera':'Usar cámara frontal';
   if(stream)startCam(true);
