@@ -105,6 +105,8 @@ select{font:16px "Public Sans",system-ui;min-height:44px;border-radius:10px;bord
         <button id="evCheck">Comprobar huella</button>
         <button id="evCopy">Copiar huella</button>
         <button id="evGo">Ir a este instante del vídeo</button>
+        <button id="evDlO">Descargar original</button>
+        <button id="evDlA">Descargar anotada</button>
       </div>
       <p class="mu" id="evMsg" aria-live="polite" style="font-size:14px"></p>
     </div>
@@ -432,6 +434,10 @@ function setEvMode(m){evMode=m;$('evImg').src=evRep.ev[m==='ann'?'ann':'orig'];$
 $('evAnn').onclick=()=>setEvMode('ann');$('evOrig').onclick=()=>setEvMode('orig');
 $('evClose').onclick=()=>{$('evCard').hidden=true};
 $('evGo').onclick=()=>{if(evRep)goTo(evRep.t)};
+function evName(kind){return `norep-${String(evRep.n).padStart(3,'0')}_t${evRep.t.toFixed(1)}s_${kind}_sha256-${evRep.ev.hash.slice(0,12)}.jpg`}
+function dl(url,name){const a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();$('evMsg').textContent='Descargada: '+name}
+$('evDlO').onclick=()=>{if(evRep)dl(evRep.ev.orig,evName('original'))};
+$('evDlA').onclick=()=>{if(evRep)dl(evRep.ev.ann,evName('anotada'))};
 $('evCopy').onclick=()=>{try{navigator.clipboard.writeText(evRep.ev.hash).then(()=>$('evMsg').textContent='Huella copiada.',()=>$('evMsg').textContent='No se pudo copiar: selecciona la huella y cópiala a mano.')}catch(e){$('evMsg').textContent='No se pudo copiar: selecciona la huella y cópiala a mano.'}};
 $('evCheck').onclick=async()=>{
   const h=await sha256(evRep.ev.blob);
